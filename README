@@ -1,0 +1,34 @@
+### Negative Caching
+
+Instead of repeatedly checking the database for a product that doesn't exist, we can temporarily cache the fact that it doesn't exist.
+
+```
+For example:
+product:999 → NOT_FOUND
+
+```
+With a short expiration, perhaps 30 seconds.
+
+----------------
+
+#### A real-world problem to consider
+Suppose:
+1. User requests product 999.
+2. Database says it doesn't exist.
+3. Redis caches NOT_FOUND for 30 seconds.
+4. An admin creates product 999 five seconds later.
+5. Another user requests product 999.
+What happens?
+Think about this
+Redis still has NOT_FOUND, so the user receives 404 even though the product now exists in the database.
+
+This is called a stale cache problem.
+
+We can solve it by deleting the negative cache entry whenever that product is created.
+
+### Remember these three concepts:
+- Cache-aside: Check cache first, database on miss.
+- Negative caching: Cache that something doesn't exist.
+- Cache invalidation: Remove outdated cached data.
+
+

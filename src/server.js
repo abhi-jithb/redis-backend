@@ -40,16 +40,26 @@ app.get("/test", async (req, res) => {
     res.json({ message });
 });
 
+
 app.get("/products/:id", async (req, res) => {
     try {
         const { id } = req.params;
+        const cacheKey = `product:${id}`;
 
-        // 1. Check Redis first
-        const cachedProduct = await redisClient.get(`product:${id}`);
+        // 1. Check Redis
+        const cachedProduct = await redisClient.get(cacheKey);
 
         // 2. Cache HIT
-        if (cachedProduct) {
+        if (cachedProduct !== null) {
             console.log("Cache HIT");
+
+            // Check whether the cached result is negative
+            if (cachedProduct === "NOT_FOUND") {
+                return res.status(404).json({
+                    source: "Redis",
+                    message: "Product not found"
+                });
+            }
 
             return res.json({
                 source: "Redis",
@@ -60,24 +70,31 @@ app.get("/products/:id", async (req, res) => {
         // 3. Cache MISS
         console.log("Cache MISS");
 
-        // Simulate database lookup
+        // 4. Check mock database
         const product = products[id];
 
+        // 5. Negative caching
         if (!product) {
+            await redisClient.set(
+                cacheKey,
+                "NOT_FOUND",
+                { EX: 30 }
+            );
+
             return res.status(404).json({
+                source: "Mock Database",
                 message: "Product not found"
             });
         }
 
-        // 4. Store product in Redis for 60 seconds
+        // 6. Normal caching
         await redisClient.set(
-            `product:${id}`,
+            cacheKey,
             JSON.stringify(product),
             { EX: 60 }
         );
 
-        // 5. Return product
-        res.json({
+        return res.json({
             source: "Mock Database",
             product
         });
@@ -85,11 +102,12 @@ app.get("/products/:id", async (req, res) => {
     } catch (error) {
         console.error(error);
 
-        res.status(500).json({
+        return res.status(500).json({
             message: "Internal server error"
         });
     }
 });
+
 
 app.listen(process.env.PORT, () => {
     console.log(`Server running on port ${process.env.PORT}`);
