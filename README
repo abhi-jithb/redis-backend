@@ -32,3 +32,125 @@ We can solve it by deleting the negative cache entry whenever that product is cr
 - Cache invalidation: Remove outdated cached data.
 
 
+
+### Cache Invalidation
+Suppose product 101 initially costs ₹2,500.
+1. API fetches product 101.
+2. Redis caches its details for 60 seconds.
+3. Admin updates the price to ₹3,000.
+4. Redis still contains ₹2,500.
+```
+Problem
+ Users receive outdated data.
+ ```
+
+ #### Our solution: Whenever product data changes, delete its existing Redis cache.
+
+ ```
+ await redisClient.del(`product:${id}`);
+ ```
+
+ -----------------
+
+ #### The database contains the updated price, but Redis still contains the old price.
+
+This creates **stale cache data**.
+
+Let's simulate the failure
+Step	               PostgreSQL	Redis
+Initial state	        ₹2,500	    ₹2,500
+Update database	        ₹3,000	    ₹2,500
+Redis deletion fails	₹3,000	    ₹2,500
+User requests product	₹3,000	    Returns ₹2,500
+The API checks Redis first, finds the old value, and returns it.
+
+#### How do production systems handle this?
+Some common approaches:
+1. TTL: Limit how long stale data can remain.
+2. Retry invalidation: Retry deleting the cache key if Redis is temporarily unavailable.
+3. Write-through: Update the cache when updating the database.
+4. Outbox pattern: Record the cache invalidation event in the database transaction, then process it reliably.
+
+
+#### Suppose Redis is completely unavailable, but PostgreSQL is working. What should your product GET API ideally do?
+=> Fetch product directly from PostgreSQL without caching.
+
+GET /products/101
+       |
+       v
+    Redis
+       |
+       X  Unavailable
+       |
+       v
+  PostgreSQL
+       |
+       v
+  Return product
+
+  Your application should ideally **continue serving requests even when its cache is down**.
+
+This is called **graceful degradation**.
+
+Important production principle
+- **PostgreSQL unavailable** → We may not be able to retrieve product data.
+- **Redis unavailable** → We can still retrieve product data from PostgreSQL, just without caching.
+
+
+---------------------
+
+#### Rate Limiting with Redis
+Goal: Prevent a user from sending unlimited requests to your API
+
+Imagine someone repeatedly calls:
+GET /products/101
+
+
+10,000 times in a minute.
+
+Even with Redis caching, this creates unnecessary traffic and consumes server resources.
+
+We'll use Redis to limit requests.
+1. Understand the concept
+Let's set a rule:
+5 requests
+Maximum allowed per user per 60 seconds
+
+Request 1–5
+Allowed
+
+Request 6
+Blocked
+
+After 60 seconds
+Allowed again
+
+2. How will Redis count requests?
+We'll use a Redis key for each client IP.
+
+Example:
+rate-limit:::1
+
+
+Its value represents the number of requests made by that client during the current window.
+
+We'll use:
+- INCR — increment request count.
+- EXPIRE — automatically reset the counter after 60 seconds.
+- TTL — check remaining time.
+One important production detail: INCR and EXPIRE should happen atomically. Otherwise, a failure between those commands could leave a counter without expiration. We'll use a **Redis Lua**  script to handle both together
+
+Incoming Request
+       |
+       v
+Rate Limiter Middleware
+       |
+       v
+    Redis
+       |
+       ├── Count <= 5 → Continue
+       |
+       └── Count > 5 → HTTP 429
+                         |
+                         v
+                    Request blocked
